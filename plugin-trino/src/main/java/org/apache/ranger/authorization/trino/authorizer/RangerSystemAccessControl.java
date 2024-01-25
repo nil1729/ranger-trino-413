@@ -23,6 +23,7 @@ import io.trino.spi.connector.CatalogSchemaRoutineName;
 import io.trino.spi.connector.CatalogSchemaTableName;
 import io.trino.spi.connector.SchemaTableName;
 import io.trino.spi.security.AccessDeniedException;
+import io.trino.spi.security.Identity;
 import io.trino.spi.security.TrinoPrincipal;
 import io.trino.spi.security.Privilege;
 import io.trino.spi.security.SystemAccessControl;
@@ -46,7 +47,6 @@ import com.google.common.collect.ImmutableList;
 
 import java.io.IOException;
 import java.net.URL;
-import java.security.Principal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
@@ -55,12 +55,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.Collection;
 
 import static java.util.Locale.ENGLISH;
 
 public class RangerSystemAccessControl
   implements SystemAccessControl {
-  private static Logger LOG = LoggerFactory.getLogger(RangerSystemAccessControl.class);
+  private static final Logger LOG = LoggerFactory.getLogger(RangerSystemAccessControl.class);
 
   final public static String RANGER_CONFIG_KEYTAB = "ranger.keytab";
   final public static String RANGER_CONFIG_PRINCIPAL = "ranger.principal";
@@ -158,7 +159,6 @@ public class RangerSystemAccessControl
     return result != null && result.isRowFilterEnabled();
   }
 
-  @Override
   public Optional<ViewExpression> getRowFilter(SystemSecurityContext context, CatalogSchemaTableName tableName) {
     RangerTrinoAccessRequest request = createAccessRequest(createResource(tableName), context, TrinoAccessType.SELECT);
     RangerAccessResult result = getRowFilterResult(request);
@@ -167,7 +167,7 @@ public class RangerSystemAccessControl
     if (isRowFilterEnabled(result)) {
       String filter = result.getFilterExpr();
       viewExpression = new ViewExpression(
-        context.getIdentity().getUser(),
+        Optional.of(context.getIdentity().getUser()),
         Optional.of(tableName.getCatalogName()),
         Optional.of(tableName.getSchemaTableName().getSchemaName()),
         filter
@@ -184,8 +184,12 @@ public class RangerSystemAccessControl
   @Override
   public Optional<ViewExpression> getColumnMask(SystemSecurityContext context, CatalogSchemaTableName tableName, String columnName, Type type) {
     RangerTrinoAccessRequest request = createAccessRequest(
-      createResource(tableName.getCatalogName(), tableName.getSchemaTableName().getSchemaName(),
-        tableName.getSchemaTableName().getTableName(), Optional.of(columnName)),
+      createResource(
+              tableName.getCatalogName(),
+              tableName.getSchemaTableName().getSchemaName(),
+              tableName.getSchemaTableName().getTableName(),
+              Optional.of(columnName)
+      ),
       context, TrinoAccessType.SELECT);
     RangerAccessResult result = getDataMaskResult(request);
 
@@ -215,8 +219,8 @@ public class RangerSystemAccessControl
         transformer = transformer.replace("{col}", columnName).replace("{type}", type.getDisplayName());
       }
 
-      viewExpression = new ViewExpression(
-        context.getIdentity().getUser(),
+        viewExpression = new ViewExpression(
+        Optional.of(context.getIdentity().getUser()),
         Optional.of(tableName.getCatalogName()),
         Optional.of(tableName.getSchemaTableName().getSchemaName()),
         transformer
@@ -228,11 +232,6 @@ public class RangerSystemAccessControl
     }
 
     return Optional.ofNullable(viewExpression);
-  }
-
-  @Override
-  public List<ViewExpression> getColumnMasks(SystemSecurityContext context, CatalogSchemaTableName tableName, String columnName, Type type) {
-    return getColumnMask(context, tableName, columnName, type).map(ImmutableList::of).orElseGet(ImmutableList::of);
   }
 
   @Override
@@ -272,7 +271,7 @@ public class RangerSystemAccessControl
     return filteredTableNames;
   }
 
-  /** PERMISSION CHECKS ORDERED BY SYSTEM, CATALOG, SCHEMA, TABLE, VIEW, COLUMN, QUERY, FUNCTIONS, PROCEDURES **/
+    /* PERMISSION CHECKS ORDERED BY SYSTEM, CATALOG, SCHEMA, TABLE, VIEW, COLUMN, QUERY, FUNCTIONS, PROCEDURES **/
 
   /** SYSTEM **/
 
@@ -292,10 +291,6 @@ public class RangerSystemAccessControl
     }
   }
 
-  @Override
-  public void checkCanSetUser(Optional<Principal> principal, String userName) {
-    // pass as it is deprecated
-  }
 
   /** CATALOG **/
   @Override
@@ -360,7 +355,7 @@ public class RangerSystemAccessControl
    * to create a schema when you have create rights on the catalog level
    */
   @Override
-  public void checkCanCreateSchema(SystemSecurityContext context, CatalogSchemaName schema) {
+  public void checkCanCreateSchema(SystemSecurityContext context, CatalogSchemaName schema, Map<String, Object> properties) {
     if (!hasPermission(createResource(schema.getCatalogName()), context, TrinoAccessType.CREATE)) {
       LOG.debug("RangerSystemAccessControl.checkCanCreateSchema(" + schema.getSchemaName() + ") denied");
       AccessDeniedException.denyCreateSchema(schema.getSchemaName());
@@ -460,7 +455,7 @@ public class RangerSystemAccessControl
     }
   }
 
-@Override
+  @Override
   public void checkCanTruncateTable(SystemSecurityContext context, CatalogSchemaTableName table) {
     if (!hasPermission(createResource(table), context, TrinoAccessType.DELETE)) {
       LOG.debug("RangerSystemAccessControl.checkCanTruncateTable(" + table.getSchemaTableName().getTableName() + ") denied");
@@ -575,7 +570,7 @@ public class RangerSystemAccessControl
     }
   }
 
-  /** COLUMN **/
+    /* COLUMN **/
 
   /**
    * This is evaluated on table level
@@ -641,7 +636,7 @@ public class RangerSystemAccessControl
     return columns;
   }
 
-  /** QUERY **/
+    /* QUERY **/
 
   /**
    * This is a NOOP. Everyone can execute a query
@@ -652,10 +647,10 @@ public class RangerSystemAccessControl
   }
 
   @Override
-  public void checkCanViewQueryOwnedBy(SystemSecurityContext context, String queryOwner) {
-    if (!hasPermission(createUserResource(queryOwner), context, TrinoAccessType.IMPERSONATE)) {
+  public void checkCanViewQueryOwnedBy(SystemSecurityContext context, Identity queryOwner) {
+    if (!hasPermission(createUserResource(queryOwner.getUser()), context, TrinoAccessType.IMPERSONATE)) {
       LOG.debug("RangerSystemAccessControl.checkCanViewQueryOwnedBy(" + queryOwner + ") denied");
-      AccessDeniedException.denyImpersonateUser(context.getIdentity().getUser(), queryOwner);
+      AccessDeniedException.denyImpersonateUser(context.getIdentity().getUser(), queryOwner.getUser());
     }
   }
 
@@ -663,15 +658,15 @@ public class RangerSystemAccessControl
    * This is a NOOP, no filtering is applied
    */
   @Override
-  public Set<String> filterViewQueryOwnedBy(SystemSecurityContext context, Set<String> queryOwners) {
+  public Collection<Identity> filterViewQueryOwnedBy(SystemSecurityContext context, Collection<Identity> queryOwners) {
     return queryOwners;
   }
 
   @Override
-  public void checkCanKillQueryOwnedBy(SystemSecurityContext context, String queryOwner) {
-    if (!hasPermission(createUserResource(queryOwner), context, TrinoAccessType.IMPERSONATE)) {
+  public void checkCanKillQueryOwnedBy(SystemSecurityContext context, Identity queryOwner) {
+    if (!hasPermission(createUserResource(queryOwner.getUser()), context, TrinoAccessType.IMPERSONATE)) {
       LOG.debug("RangerSystemAccessControl.checkCanKillQueryOwnedBy(" + queryOwner + ") denied");
-      AccessDeniedException.denyImpersonateUser(context.getIdentity().getUser(), queryOwner);
+      AccessDeniedException.denyImpersonateUser(context.getIdentity().getUser(), queryOwner.getUser());
     }
   }
 
@@ -727,14 +722,12 @@ public class RangerSystemAccessControl
       userGroups = context.getIdentity().getGroups();
     }
 
-    RangerTrinoAccessRequest request = new RangerTrinoAccessRequest(
+    return new RangerTrinoAccessRequest(
       resource,
       context.getIdentity().getUser(),
       userGroups,
       accessType
     );
-
-    return request;
   }
 
   private boolean hasPermission(RangerTrinoResource resource, SystemSecurityContext context, TrinoAccessType accessType) {
