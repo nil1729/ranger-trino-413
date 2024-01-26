@@ -22,7 +22,6 @@ import io.trino.spi.type.Type;
 import org.apache.ranger.plugin.classloader.RangerPluginClassLoader;
 
 import javax.inject.Inject;
-import java.security.Principal;
 import java.util.*;
 
 public class RangerSystemAccessControl
